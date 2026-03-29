@@ -1,62 +1,48 @@
-"""提示词加载器"""
+"""Prompt loader for the Novelist v0.2 workflow."""
 import importlib
-from pathlib import Path
-from typing import NamedTuple
-from src.utils.config import get_language, SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE
+from dataclasses import dataclass
+
+from src.utils.config import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, get_language
 
 
-class Prompts(NamedTuple):
-    """六层提示词结构"""
-    world_building: str
-    story_layer: str
-    episode_layer: str
-    beats_layer: str
-    textualization: str
+@dataclass(frozen=True)
+class Prompts:
+    """Task-based prompts for the chapter drafting pipeline."""
+
+    plot_setting: str
+    plot_book: str
+    plot_chapters: str
+    write_chapter: str
+    update_continuity: str
+    stitch_chapter_boundary: str
 
 
 def load_prompts(language: str = None) -> Prompts:
-    """
-    根据语言加载对应的四层提示词
-    
-    Args:
-        language: 语言代码 (zh, en, ja等)，如果为None则使用配置的语言
-    
-    Returns:
-        Prompts: 包含六层提示词的命名元组
-        - world_building: 设定层
-        - story_layer: 故事层
-        - episode_layer: Episode层
-        - beats_layer: Beats层
-        - textualization: 文字层
-    
-    Raises:
-        ValueError: 如果语言不支持或找不到提示词模块
-    """
+    """Load prompts for the requested language."""
     if language is None:
         language = get_language()
-    
+
     if language not in SUPPORTED_LANGUAGES:
         print(f"警告: 不支持的语言 '{language}'，使用默认语言 '{DEFAULT_LANGUAGE}'")
         language = DEFAULT_LANGUAGE
-    
-    # 动态导入对应语言的提示词模块
+
     try:
         prompt_module = importlib.import_module(f"src.prompts.{language}.prompts")
-        
         return Prompts(
-            world_building=prompt_module.WORLD_BUILDING_PROMPT,
-            story_layer=prompt_module.STORY_LAYER_PROMPT,
-            episode_layer=prompt_module.EPISODE_LAYER_PROMPT,
-            beats_layer=prompt_module.BEATS_LAYER_PROMPT,
-            textualization=prompt_module.TEXTUALIZATION_PROMPT
+            plot_setting=prompt_module.PLOT_SETTING_PROMPT,
+            plot_book=prompt_module.PLOT_BOOK_PROMPT,
+            plot_chapters=prompt_module.PLOT_CHAPTERS_PROMPT,
+            write_chapter=prompt_module.WRITE_CHAPTER_PROMPT,
+            update_continuity=prompt_module.UPDATE_CONTINUITY_PROMPT,
+            stitch_chapter_boundary=prompt_module.STITCH_CHAPTER_BOUNDARY_PROMPT,
         )
-    except ImportError as e:
+    except ImportError as error:
         raise ValueError(
-            f"无法加载语言 '{language}' 的提示词: {e}. "
+            f"无法加载语言 '{language}' 的提示词: {error}. "
             f"请确保 src/prompts/{language}/prompts.py 文件存在。"
-        )
-    except AttributeError as e:
+        ) from error
+    except AttributeError as error:
         raise ValueError(
-            f"提示词模块缺少必需的提示词模板: {e}. "
-            f"请确保 src/prompts/{language}/prompts.py 包含所有六层提示词。"
-        )
+            f"提示词模块缺少必需的提示词模板: {error}. "
+            "请确保提示词模块包含 v0.2 所需的全部任务提示词。"
+        ) from error

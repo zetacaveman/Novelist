@@ -1,0 +1,102 @@
+{
+  "chapter_01": {
+    "location": "副本森林的石门",
+    "time_state": "男主角成功通过了第一个副本",
+    "active_characters": [
+      "男主角"
+    ],
+    "dominant_emotion": "喜悦和决心",
+    "immediate_goal": "男主角需要进入下一个副本，继续找出穿越的原因，寻找回家的方法",
+    "open_micro_threads": [
+      "男主角通过第一个副本的经历和收获"
+    ],
+    "carryover_objects": [
+      "石门的谜题解锁"
+    ],
+    "next_scene_impulse": "下一章开场男主角应继续挑战下一个副本",
+    "closing_state": "男主角在古老的石门那里感到喜悦，因为他已经成功完成了自己的第一个挑战",
+    "carry_forward_pressure": "男主角需要继续适应新环境并了解更多的副本规则",
+    "last_resolved_beat": "男主角成功通过了第一次副本挑战",
+    "must_not_repeat_next": [
+      "男主角首次适应奈特泗的环境",
+      "男主角通过第一个副本"
+    ],
+    "transition_version": 4
+  },
+  "chapter_02": {
+    "location": "神殿深处",
+    "time_state": "杰克准备进入下一个副本",
+    "active_characters": [
+      "男主"
+    ],
+    "dominant_emotion": "决心和勇气",
+    "immediate_goal": "杰克准备进入下一个副本，探索未知的挑战",
+    "open_micro_threads": [
+      "杰克面临的下一个副本"
+    ],
+    "carryover_objects": [
+      "手中的卷轴，可能包含副本的线索"
+    ],
+    "next_scene_impulse": "杰克进入下一个副本，开始新的挑战",
+    "closing_state": "杰克站在神殿深处，手持卷轴，充满决心和勇气，准备面对接下来的未知挑战。",
+    "carry_forward_pressure": "杰克面临更多的副本挑战，需要找到回家的方法",
+    "last_resolved_beat": "杰克成功通过了第一个副本，战胜了第一个怪物",
+    "must_not_repeat_next": [
+      "杰克第一次遇到怪物，第一次战斗"
+    ],
+    "transition_version": 4
+  },
+  "chapter_03": {
+    "location": "神殿深处",
+    "time_state": "男主角和布罗克的初次相遇之后",
+    "active_characters": [
+      "男主",
+      "布罗克"
+    ],
+    "dominant_emotion": "感激、决心、担忧",
+    "immediate_goal": "男主角和布罗克要一起开启新的副本探索，同时要关注布罗克的伤势",
+    "open_micro_threads": [
+      "布罗克的故事和他的伤势",
+      "魔法球的真正用处"
+    ],
+    "carryover_objects": [
+      "魔法球",
+      "布罗克的伤势"
+    ],
+    "next_scene_impulse": "男主角和布罗克将如何利用魔法球，一起面对副本的挑战",
+    "closing_state": "男主角从布罗克手中接过了神秘的魔法球，准备继续探索副本",
+    "carry_forward_pressure": "男主角和布罗克需要继续深入副本、解决更多谜团",
+    "last_resolved_beat": "男主角在副本中初次遇见友人，得到了指导和帮助",
+    "must_not_repeat_next": [
+      "男主角初次遇见布罗克，救助布罗克"
+    ],
+    "transition_version": 4
+  },
+  "chapter_04": {
+    "location": "神秘神殿的深处",
+    "time_state": "他们刚刚击败一个强大的怪物，解决了一个难题",
+    "active_characters": [
+      "男主",
+      "女主",
+      "布罗克"
+    ],
+    "dominant_emotion": "战斗的紧张与胜利的欢喜混合情绪",
+    "immediate_goal": "继续深入副本，寻找穿越的线索",
+    "open_micro_threads": [
+      "女主加入队伍的影响",
+      "下一个副本的挑战"
+    ],
+    "carryover_objects": [
+      "魔法球",
+      "莎拉的魔法棒"
+    ],
+    "next_scene_impulse": "进入下一个副本，面临新的挑战",
+    "closing_state": "三人欢呼庆祝，同时准备迎接下一轮挑战",
+    "carry_forward_pressure": "男主角需要和女主一起挑战更多副本，找出回家的方法",
+    "last_resolved_beat": "男主和女主的初次合作，成功击败怪物",
+    "must_not_repeat_next": [
+      "男女主角初次遇见"
+    ],
+    "transition_version": 4
+  }
+}

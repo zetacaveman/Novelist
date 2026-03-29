@@ -1,489 +1,430 @@
-"""小说生成核心模块 - 六层架构（当前为 Sandbox Mode）
+"""High-level orchestrator for the staged v0.2 chapter pipeline.
 
-流程：自上而下、自左而右
-1. 故事层：生成整体故事（含Episode梗概）
-2. Episode层：一节一节链式生成，使用 设定+当前故事+上一个episode → 当前episode
-   - 全部Episode完成后才进入Beats层
-3. Beats层：从第一个Episode开始，横着链式拆分，使用 上一个beat+设定核心+当前Episode
-4. 文字层：从头到尾链式生成，使用 上一个文字+当前beat+故事核心+设定核心
+The design stays close to upstream main branch in the early phases:
+input -> world setting -> story outline -> chapter outline.
 
-数据结构（有序，保证从头到尾正确读取）：
-  world_setting     # 设定层
-  story_outline     # 故事层
-  episodes: [       # Episode层，按顺序 [ep0, ep1, ep2, ...]
-    {title, outline, summary, beats: [b0, b1, ...]},
-    ...
-  ]
-  beat_texts: {ep0_b0: text, ep0_b1: text, ep1_b0: text, ...}  # 文字层
+It then swaps the old Episode/Beat textualization stack for chapter-by-chapter
+drafting, with only lightweight local continuity artifacts around each chapter.
 """
-import json
-import re
-from typing import List, Dict, Optional, Any
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
+from __future__ import annotations
+from pathlib import Path
+from typing import Any
 
-from src.utils.config import (
-    get_api_base_url,
-    get_api_key,
-    get_generation_mode,
-    get_language,
-    get_model_name,
-)
-from src.utils.file_utils import read_input_file, save_output_file, save_intermediate_file
+from src.core.base import LLMTask, OpenAIChatClient
+from src.core.chapter_transition import ChapterTransitionManager
+from src.core.chapter_planner import ChapterPlanner
+from src.core.chapter_writer import ChapterWriter
+from src.core.open_loop_updater import ContinuityUpdater
+from src.core.outline_planner import OutlinePlanner
+from src.core.setting_planner import SettingPlanner
 from src.prompts.prompt_loader import load_prompts
+from src.utils.config import get_api_base_url, get_api_key, get_language, get_model_name
+from src.utils.file_utils import (
+    read_input_file,
+    read_text_file,
+    save_output_file,
+    write_text_file,
+)
 
 
 class NovelGenerator:
-    """六层架构小说生成器。
+    """Orchestrates staged planning, chapter drafting, transitions, and merge."""
 
-    当前实现定位为 Sandbox Mode：给定设定和需求后，由系统自主推进
-    故事；它强调内部连贯性，但不承担作者主导式的长期叙事控制。
-    """
+    chapter_output_dir = Path("output/chapters")
+    merged_output_path = Path("output/novel_merged.txt")
 
     def __init__(self, language: str = None):
-        """
-        初始化小说生成器
-
-        Args:
-            language: 语言代码 (zh, en, ja等)，如果为None则使用配置的语言
-        """
         api_key = get_api_key()
         api_base = get_api_base_url()
         model_name = get_model_name()
 
-        self.llm = ChatOpenAI(
-            openai_api_key=api_key,
+        self.llm = OpenAIChatClient(
+            api_key=api_key,
             base_url=api_base,
             model=model_name,
             temperature=0.8,
         )
-
         self.language = language if language else get_language()
-        self.generation_mode = get_generation_mode()
         self.prompts = load_prompts(self.language)
-        print(f"已加载语言: {self.language}")
-        print(f"已加载模式: {self.generation_mode}")
+        self.helper = LLMTask(self.llm)
 
-        # 存储各层生成的数据
-        self.world_setting: Optional[str] = None
-        self.story_outline: Optional[str] = None
-        self._story_data: Optional[Dict] = None  # 故事层JSON
-        self.episodes: List[Dict] = []  # [{outline, summary, beats}]
-        self.beat_texts: Dict[str, str] = {}  # beat_id -> 文字内容
+        self.setting_planner = SettingPlanner(self.llm, self.prompts)
+        self.outline_planner = OutlinePlanner(self.llm, self.prompts)
+        self.chapter_planner = ChapterPlanner(self.llm, self.prompts)
+        self.chapter_writer = ChapterWriter(self.llm, self.prompts)
+        self.chapter_transition = ChapterTransitionManager(self.llm, self.prompts)
+        self.continuity_updater = ContinuityUpdater(self.llm, self.prompts)
 
-        # 核心内容长度限制（用于设定核心、故事层核心）
-        self.core_length = 600
-
-    def _extract_json(self, content: str) -> Any:
-        """从AI输出中提取JSON（处理 ```json 包裹的情况）"""
-        content = content.strip()
-        # 移除 ```json 或 ``` 包裹
-        if content.startswith("```"):
-            lines = content.split("\n")
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            content = "\n".join(lines)
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            # 尝试找到第一个 { 和最后一个 } 之间的内容
-            start = content.find("{")
-            end = content.rfind("}") + 1
-            if start >= 0 and end > start:
-                try:
-                    return json.loads(content[start:end])
-                except json.JSONDecodeError:
-                    pass
-            raise ValueError(f"无法解析JSON: {e}") from e
-
-    def _is_placeholder_world_setting(self, data: Dict) -> bool:
-        """检测是否为 schema 占位符而非真实生成内容"""
-        if not data:
-            return True
-        # 典型占位符：AI 直接复制的 schema 示例
-        known_placeholders = [
-            "世界观基础：物理规则、社会体系、地理环境",
-            "角色元数据：各主要角色的姓名、外貌、性格核心、能力、背景",
-            "Physical rules, social systems, geographic environment",
-        ]
-        for v in data.values():
-            if isinstance(v, str) and v.strip() in known_placeholders:
-                return True
-        total_len = sum(len(str(v)) for v in data.values() if v)
-        return total_len < 100
-
-    def generate_world_building(self, user_input: str) -> str:
-        """第一层：生成世界设定（JSON格式）"""
-        prompt = ChatPromptTemplate.from_template(self.prompts.world_building)
-        messages = prompt.format_messages(user_input=user_input)
-        response = self.llm.invoke(messages)
-        data = self._extract_json(response.content)
-
-        if self._is_placeholder_world_setting(data):
-            raise ValueError(
-                "世界设定层返回了占位符内容而非真实设定。请重新运行，或检查模型是否按要求生成了实际内容。"
-            )
-
-        # 组合为可读文本供后续层使用
-        parts = []
-        for k in ["world_foundation", "characters", "race_class_system", "constraints"]:
-            if k in data and data[k]:
-                label = {"world_foundation": "世界观基础", "characters": "角色元数据",
-                        "race_class_system": "种族/职业系统", "constraints": "约束"}.get(k, k)
-                parts.append(f"## {label}\n{data[k]}")
-        world_content = "\n\n".join(parts) if parts else json.dumps(data, ensure_ascii=False, indent=2)
-
-        save_intermediate_file(json.dumps(data, ensure_ascii=False, indent=2), "01_世界设定.json")
-        save_intermediate_file(world_content, "01_世界设定.txt")
-        self.world_setting = world_content
-        return world_content
-
-    def generate_story_layer(self, user_input: str, world_setting: str) -> str:
-        """第二层：生成故事大纲与Episode梗概（JSON格式）"""
-        prompt = ChatPromptTemplate.from_template(self.prompts.story_layer)
-        messages = prompt.format_messages(world_setting=world_setting, user_input=user_input)
-        response = self.llm.invoke(messages)
-        data = self._extract_json(response.content)
-
-        # 保存JSON
-        save_intermediate_file(json.dumps(data, ensure_ascii=False, indent=2), "02_故事大纲.json")
-        # 组合为可读文本
-        parts = []
-        if data.get("core_theme"):
-            parts.append(f"## 核心主题\n{data['core_theme']}")
-        if data.get("character_arcs"):
-            parts.append(f"## 人物弧光\n{data['character_arcs']}")
-        if data.get("episodes"):
-            parts.append("## Episode梗概\n" + "\n\n".join(
-                f"### {e.get('stage','')} - {e.get('title','')}\n{e.get('outline','')}"
-                for e in data["episodes"]
-            ))
-        if data.get("foreshadowing"):
-            parts.append(f"## 伏笔与呼应\n{data['foreshadowing']}")
-        self.story_outline = "\n\n".join(parts) if parts else json.dumps(data, ensure_ascii=False, indent=2)
-        self._story_data = data
-        return self.story_outline
-
-    def _parse_episode_outlines(self, story_content: str) -> List[Dict[str, str]]:
-        """从故事层解析Episode列表。优先使用JSON数据，无则兜底解析。"""
-        if getattr(self, "_story_data", None) and "episodes" in self._story_data:
-            eps = self._story_data["episodes"]
-            return [
-                {
-                    "title": f"{e.get('stage', '')} - {e.get('title', '')}".strip(" -"),
-                    "outline": e.get("outline", ""),
-                    "stage": e.get("stage", f"stage_{i+1}"),
-                }
-                for i, e in enumerate(eps)
-            ]
-        # 兜底：无JSON时返回单个Episode
-        return [{"title": "Episode 1", "outline": story_content[:2000], "stage": "stage_1"}]
-
-    def generate_episode_layer(
+    def run(
         self,
-        episode_outline: str,
-        previous_episode_summary: Optional[str] = None,
+        input_path: str = "input/input.txt",
+        output_path: str | None = None,
+        *,
+        force_book_outline: bool = False,
+        force_chapter_outlines: bool = False,
+        force_chapters: bool = False,
+        stitch_boundaries: bool = False,
     ) -> str:
-        """
-        第三层：链式生成当前Episode的详细概括
-        设定 + 核心主题与人物弧光 + 当前故事 + 上一个episode → 当前episode
-        """
-        setting_core = self._get_setting_core()
-        previous_ep = previous_episode_summary if previous_episode_summary else "无"
-        story_data = getattr(self, "_story_data", None) or {}
-        core_theme = story_data.get("core_theme", "")
-        character_arcs = story_data.get("character_arcs", "")
-
-        prompt = ChatPromptTemplate.from_template(self.prompts.episode_layer)
-        messages = prompt.format_messages(
-            setting_core=setting_core,
-            core_theme=core_theme,
-            character_arcs=character_arcs,
-            story_outline=self.story_outline or "",
-            previous_episode=previous_ep,
-            episode_outline=episode_outline,
-        )
-        response = self.llm.invoke(messages)
-        content = response.content
-        try:
-            data = self._extract_json(content)
-            return data.get("summary", content)
-        except (ValueError, json.JSONDecodeError):
-            return content
-
-    def _get_setting_core(self) -> str:
-        """获取设定层核心（截取前N字）"""
-        if not self.world_setting:
-            return ""
-        return self.world_setting[: self.core_length] + ("..." if len(self.world_setting) > self.core_length else "")
-
-    def _get_story_core(self, episode_summary: str = None) -> str:
-        """获取故事层核心：整体大纲摘要 + 当前Episode（若有）"""
-        parts = []
-        if self.story_outline:
-            parts.append(self.story_outline[: self.core_length] + ("..." if len(self.story_outline) > self.core_length else ""))
-        if episode_summary:
-            parts.append(episode_summary[: self.core_length] + ("..." if len(episode_summary) > self.core_length else ""))
-        return "\n\n".join(parts) if parts else ""
-
-    def generate_next_beat(
-        self, episode_summary: str, previous_beat: Optional[Dict] = None
-    ) -> Optional[Dict[str, Any]]:
-        """
-        第四层：增量生成下一个Beat
-        仅用：上一个beat + 设定核心 + 当前Episode
-        """
-        setting_core = self._get_setting_core()
-        previous_beat_str = (
-            json.dumps(previous_beat, ensure_ascii=False, indent=2) if previous_beat else "无"
-        )
-
-        prompt = ChatPromptTemplate.from_template(self.prompts.beats_layer)
-        messages = prompt.format_messages(
-            setting_core=setting_core,
-            episode_context=episode_summary,
-            previous_beat=previous_beat_str
-        )
-        response = self.llm.invoke(messages)
-        content = response.content
-        beats = self._parse_beats(content)
-
-        if not beats:
-            return None
-        beat = beats[0]
-        if isinstance(beat.get("scene"), str) and "[EPISODE_END]" in beat.get("scene", ""):
-            return None
-        return beat
-
-    def _parse_beats(self, content: str) -> List[Dict[str, Any]]:
-        """解析Beats层输出的JSON格式"""
-        beats = []
-        content = re.sub(r'```json\s*', '', content)
-        content = re.sub(r'```\s*', '', content)
-        raw_blocks = re.split(r'\n---+\n', content)
-
-        def extract_json_objects(text: str) -> List[Dict]:
-            result = []
-            i = 0
-            while i < len(text):
-                if text[i] == '{':
-                    depth = 0
-                    start = i
-                    for j in range(i, len(text)):
-                        if text[j] == '{':
-                            depth += 1
-                        elif text[j] == '}':
-                            depth -= 1
-                            if depth == 0:
-                                try:
-                                    obj = json.loads(text[start:j + 1])
-                                    if isinstance(obj, dict):
-                                        result.append(obj)
-                                except json.JSONDecodeError:
-                                    pass
-                                i = j + 1
-                                break
-                    else:
-                        i += 1
-                else:
-                    i += 1
-            return result
-
-        for block in raw_blocks:
-            block = block.strip()
-            if not block:
-                continue
-            for obj in extract_json_objects(block):
-                if isinstance(obj, dict) and ("scene" in obj or "action" in obj or "environment" in obj):
-                    beats.append(obj)
-
-        if not beats:
-            beats = [{
-                "scene": "INT./EXT. Unknown - Day",
-                "environment": content[:200],
-                "action": content[:300],
-                "dialogue": [],
-                "purpose": "Narrative development"
-            }]
-
-        return beats
-
-    def generate_beat_text(
-        self, beat: Dict, beat_id: str, previous_text: str = "", episode_summary: str = ""
-    ) -> str:
-        """
-        第五层：根据Beat生成小说文字
-        仅用：上一个文字 + 当前beat + 故事层核心 + 设定核心
-        """
-        beat_str = json.dumps(beat, ensure_ascii=False, indent=2)
-        setting_core = self._get_setting_core()
-        story_core = self._get_story_core(episode_summary)
-        prev_text = previous_text if previous_text else "无"
-
-        prompt = ChatPromptTemplate.from_template(self.prompts.textualization)
-        messages = prompt.format_messages(
-            setting_core=setting_core,
-            story_core=story_core,
-            beat_content=beat_str,
-            previous_text=prev_text
-        )
-        response = self.llm.invoke(messages)
-        text = response.content
-        self.beat_texts[beat_id] = text
-        return text
-
-    def _get_previous_text_for_beat(self, episode_index: int, beat_index: int) -> str:
-        """获取指定Beat的上一个文字（跨Episode：ep1_b0的上一个是ep0的最后一个beat）"""
-        if episode_index == 0 and beat_index == 0:
-            return ""
-        if beat_index > 0:
-            prev_id = f"ep{episode_index}_beat{beat_index - 1}"
-            return self.beat_texts.get(prev_id, "")
-        # beat_index==0 且 episode_index>0：上一个为前一个Episode的最后一个beat
-        prev_ep = self.episodes[episode_index - 1]
-        prev_beats = prev_ep.get("beats", [])
-        if not prev_beats:
-            return ""
-        prev_id = f"ep{episode_index - 1}_beat{len(prev_beats) - 1}"
-        return self.beat_texts.get(prev_id, "")
-
-    def regenerate_beat(self, episode_index: int, beat_index: int) -> str:
-        """重新生成指定Beat的文字"""
-        if episode_index >= len(self.episodes):
-            raise ValueError(f"Episode索引 {episode_index} 超出范围")
-        ep = self.episodes[episode_index]
-        beats = ep.get("beats", [])
-        if beat_index >= len(beats):
-            raise ValueError(f"Beat索引 {beat_index} 超出范围")
-        beat_id = f"ep{episode_index}_beat{beat_index}"
-        prev_text = self._get_previous_text_for_beat(episode_index, beat_index)
-        text = self.generate_beat_text(
-            beats[beat_index], beat_id,
-            previous_text=prev_text,
-            episode_summary=ep["summary"]
-        )
-        return text
-
-    def run(self, input_path: str = "input/input.txt", output_path: str = None):
-        """运行完整的六层小说生成流程"""
-        if output_path is None:
-            fn_map = {"zh": "小说正文.txt", "en": "Novel.txt", "ja": "小説本文.txt"}
-            output_path = f"output/{fn_map.get(self.language, 'Novel.txt')}"
-
-        msg = {
-            "zh": {"read": "已读取输入需求：", "l1": "🏗️ 第一层：生成世界设定...", "l2": "📖 第二层：生成故事大纲与Episode梗概...",
-                   "l3": "🎬 第三层：Episode扩写为详细概括...", "l3p": "  Episode {n}/{t}：{name}",
-                   "l4": "📋 第四层：拆分为Beats...", "l4p": "  Episode {n}/{t}：{name}",
-                   "l5": "✍️ 第五层：生成Beat文字...", "l5p": "  Beat {n}/{t}",
-                   "asm": "正在组装完整小说...", "saved": "小说已保存到 "},
-            "en": {"read": "Input read: ", "l1": "🏗️ Layer 1: World setting...", "l2": "📖 Layer 2: Story & Episode outlines...",
-                   "l3": "🎬 Layer 3: Episode expansion...", "l3p": "  Episode {n}/{t}: {name}",
-                   "l4": "📋 Layer 4: Beats decomposition...", "l4p": "  Episode {n}/{t}: {name}",
-                   "l5": "✍️ Layer 5: Beat text...", "l5p": "  Beat {n}/{t}",
-                   "asm": "Assembling novel...", "saved": "Novel saved to "},
-            "ja": {"read": "入力読み取り：", "l1": "🏗️ 第1層：世界設定...", "l2": "📖 第2層：物語とEpisode梗概...",
-                   "l3": "🎬 第3層：Episode拡張...", "l3p": "  Episode {n}/{t}：{name}",
-                   "l4": "📋 第4層：Beats分解...", "l4p": "  Episode {n}/{t}：{name}",
-                   "l5": "✍️ 第5層：Beat文章...", "l5p": "  Beat {n}/{t}",
-                   "asm": "小説を組み立て中...", "saved": "小説が "},
-        }
-        m = msg.get(self.language, msg["en"])
-
         user_input = read_input_file(input_path)
-        print(f"{m['read']}{user_input[:80]}...")
+        self._progress("read_input", detail=input_path)
+        # Normal runs regenerate generated artifacts instead of reusing
+        # intermediates or prior chapter drafts. Only explicit input files and
+        # merge-existing mode opt into reuse.
+        force_book_outline = True
+        force_chapter_outlines = True
+        force_chapters = True
 
-        # Layer 1
-        print(m["l1"])
-        self.generate_world_building(user_input)
-        print("✓ 世界设定已保存")
-
-        # Layer 2
-        print(m["l2"])
-        self.generate_story_layer(user_input, self.world_setting)
-        print("✓ 故事大纲已保存")
-
-        # 解析Episode梗概（有序列表）
-        self.episodes = []
-        parsed = self._parse_episode_outlines(self.story_outline)
-
-        # Layer 3: Episode层链式生成（设定+当前故事+上一个episode → 当前episode）
-        # 一节一节生成，全部完成后才进入Beats层
-        print(m["l3"])
-        prev_episode_summary = None
-        for i, ep in enumerate(parsed):
-            print(m["l3p"].format(n=i + 1, t=len(parsed), name=ep.get("title", f"Ep{i+1}")[:30]))
-            summary = self.generate_episode_layer(
-                ep["outline"],
-                previous_episode_summary=prev_episode_summary,
+        try:
+            # Stage 1 establishes a compact setting artifact that later stages can
+            # repeatedly reuse without carrying the user's raw input everywhere.
+            self._progress(
+                "world_setting_start",
+                detail=self._stage_mode(
+                    force=force_book_outline,
+                    generated_path=self.setting_planner.generated_setting_path,
+                ),
             )
-            self.episodes.append({
-                "title": ep["title"],
-                "outline": ep["outline"],
-                "summary": summary,
-                "beats": [],
-            })
-            prev_episode_summary = summary
+            world_setting = self.setting_planner.plan(user_input, force=force_book_outline)
+            self._progress("world_setting_done", detail=str(self.setting_planner.generated_setting_path))
+        except Exception as error:
+            raise RuntimeError(f"{self._message('world_setting_label')} failed: {error}") from error
 
-        # 保存Episode详细概括
-        ep_data = [{"title": e["title"], "outline": e["outline"], "summary": e["summary"]} for e in self.episodes]
-        save_intermediate_file(json.dumps(ep_data, ensure_ascii=False, indent=2), "03_Episode详细概括.json")
-        ep_content = "\n\n---\n\n".join([f"## {e['title']}\n\n{e['summary']}" for e in self.episodes])
-        save_intermediate_file(ep_content, "03_Episode详细概括.txt")
+        try:
+            # Stage 2 turns the premise plus the reusable setting frame into a
+            # full-book story plan. This is the global arc source for chapter work.
+            self._progress(
+                "story_outline_start",
+                detail=self._stage_mode(
+                    force=force_book_outline,
+                    generated_path=self.outline_planner.generated_outline_path,
+                ),
+            )
+            story_outline = self.outline_planner.plan(
+                user_input,
+                world_setting,
+                force=force_book_outline,
+            )
+            self._progress(
+                "story_outline_done",
+                detail=str(self.outline_planner.generated_outline_path),
+            )
+        except Exception as error:
+            raise RuntimeError(f"{self._message('story_outline_label')} failed: {error}") from error
 
-        # Layer 4: Beats层 - 从第一个Episode开始横着链式拆分
-        # 每个Episode内：上一个beat + 设定核心 + 当前Episode → 下一个beat
-        # 按episodes顺序处理，保证从左到右
-        print(m["l4"])
-        all_beats_flat = []
-        max_beats_per_episode = 15
-        for i, ep in enumerate(self.episodes):
-            print(m["l4p"].format(n=i + 1, t=len(self.episodes), name=ep["title"][:30]))
-            beats = []
-            prev_beat = None
-            for j in range(max_beats_per_episode):
-                next_beat = self.generate_next_beat(ep["summary"], prev_beat)
-                if next_beat is None:
-                    break
-                beats.append(next_beat)
-                prev_beat = next_beat
-            self.episodes[i]["beats"] = beats
-            for j, b in enumerate(beats):
-                all_beats_flat.append((i, j, b))
+        try:
+            # Stage 3 produces the durable chapter plan that controls the rest of
+            # the run. This is also where chapter-count capping happens.
+            self._progress(
+                "chapter_plan_start",
+                detail=self._stage_mode(
+                    force=force_chapter_outlines,
+                    generated_path=self.chapter_planner.chapter_outline_path,
+                ),
+            )
+            chapter_outlines = self.chapter_planner.plan(
+                story_outline,
+                force=force_chapter_outlines,
+            )
+            self._progress(
+                "chapter_plan_done",
+                detail=f"{len(chapter_outlines)} chapters -> {self.chapter_planner.chapter_outline_path}",
+            )
+        except Exception as error:
+            raise RuntimeError(f"{self._message('chapter_plan_label')} failed: {error}") from error
 
-        # 保存Beats JSON
-        beats_data = [{"episode": i, "beat_index": j, "beat": b} for i, j, b in all_beats_flat]
-        save_intermediate_file(json.dumps(beats_data, ensure_ascii=False, indent=2), "04_Beats.json")
+        # Open loops and transitions are the only drafting-side memory kept in
+        # this repo. Story-state and character-state systems are intentionally out.
+        self.continuity_updater.initialize()
+        previous_chapter_text = ""
+        previous_chapter_transition: dict[str, Any] = {}
+        # The writer sees compact summaries rather than full upstream artifacts to
+        # keep per-chapter prompt cost bounded.
+        setting_summary = self.helper.truncate_text(world_setting, 1200)
+        story_outline_summary = self.helper.truncate_text(story_outline, 3000)
+        total_chapters = len(chapter_outlines)
 
-        # Layer 5: 文字层 - 从头到尾链式生成
-        # 上一个文字 + 当前beat + 故事层核心 + 设定核心 → 当前文字
-        # all_beats_flat 已按 ep0_b0, ep0_b1, ..., ep1_b0, ... 有序排列
-        print(m["l5"])
-        total = len(all_beats_flat)
-        prev_text = ""
-        for idx, (ei, bi, beat) in enumerate(all_beats_flat):
-            print(m["l5p"].format(n=idx + 1, t=total))
-            beat_id = f"ep{ei}_beat{bi}"
-            ep_summary = self.episodes[ei]["summary"]
-            self.generate_beat_text(beat, beat_id, previous_text=prev_text, episode_summary=ep_summary)
-            prev_text = self.beat_texts[beat_id]
+        for index, chapter_outline in enumerate(chapter_outlines):
+            # Each chapter is freshly generated in the current workflow, then the
+            # lightweight continuity artifacts are updated only when another
+            # chapter still needs them.
+            open_loops = self.continuity_updater.load_open_loops()
+            chapter_path = self._chapter_path(index)
+            chapter_id = str(chapter_outline.get("chapter_id") or f"chapter_{index + 1:02d}")
+            chapter_label = self._chapter_label(index + 1, total_chapters, chapter_outline)
+            current_step = self._message("chapter_check")
+            has_next_chapter = index < total_chapters - 1
 
-        # 组装
-        print(m["asm"])
-        complete = self._assemble_novel()
-        save_output_file(complete, output_path)
-        print(f"✓ {m['saved']}{output_path}")
-        return complete
+            try:
+                # The writer gets only the current chapter plan plus a narrow
+                # continuity window from the previous chapter.
+                self._progress("chapter_write", detail=chapter_label)
+                current_step = self._message("chapter_write")
+                chapter_text = self.chapter_writer.write(
+                    world_setting_summary=setting_summary,
+                    story_outline_summary=story_outline_summary,
+                    chapter_outline=chapter_outline,
+                    open_loops=open_loops,
+                    previous_chapter_text=self._previous_context_for_chapter(
+                        previous_chapter_text,
+                        chapter_outline,
+                    ),
+                    previous_chapter_ending=self._chapter_ending_excerpt(previous_chapter_text),
+                    previous_chapter_transition=previous_chapter_transition,
+                )
+                write_text_file(chapter_text, chapter_path)
 
-    def _assemble_novel(self) -> str:
-        """组装完整小说"""
-        parts = []
-        for i, ep in enumerate(self.episodes):
-            beats = ep.get("beats", [])
-            for j in range(len(beats)):
-                bid = f"ep{i}_beat{j}"
-                if bid in self.beat_texts:
-                    parts.append(self.beat_texts[bid])
-                    parts.append("\n\n")
-        return "".join(parts).strip()
+                if (
+                    stitch_boundaries
+                    and index > 0
+                    and self._should_stitch_boundary(chapter_outline)
+                ):
+                    # Boundary stitching is now an explicit repair pass, not part
+                    # of the default drafting path.
+                    self._progress("chapter_stitch", detail=chapter_label)
+                    current_step = self._message("chapter_stitch")
+                    chapter_text = self.chapter_transition.stitch_boundary(
+                        previous_chapter_ending=self._chapter_ending_excerpt(previous_chapter_text),
+                        previous_chapter_transition=previous_chapter_transition,
+                        current_chapter_outline=chapter_outline,
+                        current_chapter_text=chapter_text,
+                    )
+                    chapter_text = self.chapter_writer.postprocess(chapter_text, chapter_outline)
+                    write_text_file(chapter_text, chapter_path)
+
+                if has_next_chapter:
+                    self._progress(
+                        "chapter_continuity",
+                        detail=(
+                            f"{chapter_label} -> "
+                            f"{self.continuity_updater.open_loops_path.name} + "
+                            f"{self.continuity_updater.transition_path.name}"
+                        ),
+                    )
+                    current_step = self._message("chapter_continuity")
+                    _, chapter_transition = self.continuity_updater.update(
+                        chapter_id=chapter_id,
+                        story_outline_summary=story_outline_summary,
+                        chapter_outline=chapter_outline,
+                        chapter_text=chapter_text,
+                    )
+                else:
+                    chapter_transition = {}
+
+                previous_chapter_text = chapter_text
+                previous_chapter_transition = chapter_transition
+                self._progress("chapter_done", detail=f"{chapter_label} -> {chapter_path.name}")
+            except Exception as error:
+                raise RuntimeError(f"{chapter_label} failed during {current_step}: {error}") from error
+
+        self._progress("merge_start", detail=str(output_path or self.merged_output_path))
+        try:
+            merged_text = self.merge_chapters(chapter_outlines, output_path=output_path)
+        except Exception as error:
+            raise RuntimeError(f"{self._message('merge_label')} failed: {error}") from error
+        self._progress("merge_done", detail=str(output_path or self.merged_output_path))
+        return merged_text
+
+    def _previous_context_for_chapter(
+        self,
+        previous_chapter_text: str,
+        chapter_outline: dict[str, Any],
+    ) -> str:
+        if not previous_chapter_text:
+            return "No previous chapter."
+
+        opening_mode = str(chapter_outline.get("opening_mode") or "").strip().lower()
+        if opening_mode == "direct_continuation":
+            return self.helper.truncate_text(previous_chapter_text, 800)
+
+        if opening_mode in {"", "aftermath", "pov_switch", "scene_cut", "time_skip", "delayed_payoff"}:
+            return self._chapter_ending_excerpt(previous_chapter_text)
+
+        return self._chapter_ending_excerpt(previous_chapter_text)
+
+    @staticmethod
+    def _should_stitch_boundary(chapter_outline: dict[str, Any]) -> bool:
+        opening_mode = str(chapter_outline.get("opening_mode") or "").strip().lower()
+        return opening_mode in {"", "direct_continuation", "aftermath"}
+
+    def merge_chapters(
+        self,
+        chapter_outlines: list[dict[str, Any]],
+        *,
+        output_path: str | None = None,
+    ) -> str:
+        parts: list[str] = []
+        for index, chapter_outline in enumerate(chapter_outlines):
+            chapter_text = read_text_file(self._chapter_path(index))
+            heading = self._chapter_heading(index + 1, chapter_outline.get("title", ""))
+            parts.append(f"{heading}\n\n{chapter_text.strip()}")
+
+        merged_text = "\n\n".join(parts).strip()
+        save_output_file(merged_text, output_path or str(self.merged_output_path))
+        return merged_text
+
+    def merge_existing_chapters(
+        self,
+        chapter_outlines: list[dict[str, Any]],
+        *,
+        output_path: str | None = None,
+    ) -> tuple[str, int]:
+        self._progress("merge_existing_start", detail=str(output_path or self.merged_output_path))
+        parts: list[str] = []
+        merged_count = 0
+
+        for index, chapter_outline in enumerate(chapter_outlines):
+            chapter_path = self._chapter_path(index)
+            if not chapter_path.exists():
+                break
+
+            chapter_text = read_text_file(chapter_path)
+            heading = self._chapter_heading(index + 1, chapter_outline.get("title", ""))
+            parts.append(f"{heading}\n\n{chapter_text.strip()}")
+            merged_count += 1
+
+        if not parts:
+            raise FileNotFoundError("没有可合并的现有章节文件。")
+
+        merged_text = "\n\n".join(parts).strip()
+        save_output_file(merged_text, output_path or str(self.merged_output_path))
+        self._progress("merge_existing_done", detail=f"{merged_count} -> {output_path or self.merged_output_path}")
+        return merged_text, merged_count
+
+    def _chapter_path(self, index: int) -> Path:
+        self.chapter_output_dir.mkdir(parents=True, exist_ok=True)
+        return self.chapter_output_dir / f"chapter_{index + 1:02d}.txt"
+
+    def _chapter_heading(self, chapter_number: int, title: str) -> str:
+        title = title.strip()
+        if self.language == "zh":
+            return f"第{chapter_number:02d}章：{title}" if title else f"第{chapter_number:02d}章"
+        if self.language == "ja":
+            return f"第{chapter_number:02d}章：{title}" if title else f"第{chapter_number:02d}章"
+        return f"Chapter {chapter_number:02d}: {title}" if title else f"Chapter {chapter_number:02d}"
+
+    @staticmethod
+    def _chapter_ending_excerpt(chapter_text: str, max_chars: int = 1200) -> str:
+        text = chapter_text.strip()
+        if not text:
+            return ""
+
+        paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
+        excerpt = "\n\n".join(paragraphs[-3:]) if paragraphs else text
+        if len(excerpt) <= max_chars:
+            return excerpt
+        return excerpt[-max_chars:].lstrip()
+
+    def _progress(self, key: str, *, detail: str = "") -> None:
+        prefix = self._message(key)
+        if detail:
+            print(f"{prefix}: {detail}")
+        else:
+            print(prefix)
+
+    def _chapter_label(self, number: int, total: int, chapter_outline: dict[str, Any]) -> str:
+        title = str(chapter_outline.get("title") or "").strip()
+        if self.language == "zh":
+            return f"第{number:02d}/{total:02d}章 {title}".strip()
+        if self.language == "ja":
+            return f"第{number:02d}/{total:02d}章 {title}".strip()
+        return f"Chapter {number:02d}/{total:02d} {title}".strip()
+
+    def _stage_mode(
+        self,
+        *,
+        force: bool,
+        generated_path: Path,
+        explicit_path: Path | None = None,
+    ) -> str:
+        if force:
+            return self._message("mode_regenerate")
+        if explicit_path is not None and explicit_path.exists():
+            return f"{self._message('mode_use_input')} {explicit_path}"
+        return self._message("mode_generate")
+
+    def _message(self, key: str) -> str:
+        messages = {
+            "zh": {
+                "read_input": "[输入] 读取需求",
+                "world_setting_label": "世界设定阶段",
+                "world_setting_start": "[1/6] 世界设定",
+                "world_setting_done": "[1/6] 世界设定完成",
+                "story_outline_label": "故事大纲阶段",
+                "story_outline_start": "[2/6] 故事大纲",
+                "story_outline_done": "[2/6] 故事大纲完成",
+                "chapter_plan_label": "章节大纲阶段",
+                "chapter_plan_start": "[3/6] 章节大纲",
+                "chapter_plan_done": "[3/6] 章节大纲完成",
+                "chapter_check": "检查章节状态",
+                "chapter_reuse": "[4/6] 复用已有章节",
+                "chapter_write": "[4/6] 生成章节",
+                "chapter_stitch": "[4/6] 平滑章节边界",
+                "chapter_continuity": "[5/6] 更新 continuity",
+                "chapter_done": "[5/6] 章节完成",
+                "merge_label": "合并阶段",
+                "merge_start": "[6/6] 合并全文",
+                "merge_done": "[6/6] 合并完成",
+                "merge_existing_start": "[合并] 使用现有章节",
+                "merge_existing_done": "[合并] 已输出合并文件",
+                "mode_regenerate": "强制重新生成",
+                "mode_use_input": "使用输入文件",
+                "mode_reuse": "复用已有文件",
+                "mode_generate": "需要生成",
+            },
+            "ja": {
+                "read_input": "[入力] 要求を読み込み",
+                "world_setting_label": "世界設定段階",
+                "world_setting_start": "[1/6] 世界設定",
+                "world_setting_done": "[1/6] 世界設定完了",
+                "story_outline_label": "物語アウトライン段階",
+                "story_outline_start": "[2/6] 物語アウトライン",
+                "story_outline_done": "[2/6] 物語アウトライン完了",
+                "chapter_plan_label": "章計画段階",
+                "chapter_plan_start": "[3/6] 章アウトライン",
+                "chapter_plan_done": "[3/6] 章アウトライン完了",
+                "chapter_check": "章状態の確認",
+                "chapter_reuse": "[4/6] 既存章を再利用",
+                "chapter_write": "[4/6] 章を執筆",
+                "chapter_stitch": "[4/6] 章境界を調整",
+                "chapter_continuity": "[5/6] continuity を更新",
+                "chapter_done": "[5/6] 章完了",
+                "merge_label": "結合段階",
+                "merge_start": "[6/6] 全文を結合",
+                "merge_done": "[6/6] 結合完了",
+                "merge_existing_start": "[結合] 既存章を使用",
+                "merge_existing_done": "[結合] 結合ファイルを出力",
+                "mode_regenerate": "強制再生成",
+                "mode_use_input": "入力ファイルを使用",
+                "mode_reuse": "既存ファイルを再利用",
+                "mode_generate": "生成が必要",
+            },
+            "en": {
+                "read_input": "[Input] Reading request",
+                "world_setting_label": "World setting stage",
+                "world_setting_start": "[1/6] World setting",
+                "world_setting_done": "[1/6] World setting done",
+                "story_outline_label": "Story outline stage",
+                "story_outline_start": "[2/6] Story outline",
+                "story_outline_done": "[2/6] Story outline done",
+                "chapter_plan_label": "Chapter planning stage",
+                "chapter_plan_start": "[3/6] Chapter outlines",
+                "chapter_plan_done": "[3/6] Chapter outlines done",
+                "chapter_check": "checking chapter status",
+                "chapter_reuse": "[4/6] Reusing chapter",
+                "chapter_write": "[4/6] Writing chapter",
+                "chapter_stitch": "[4/6] Stitching chapter boundary",
+                "chapter_continuity": "[5/6] Updating continuity",
+                "chapter_done": "[5/6] Chapter done",
+                "merge_label": "Merge stage",
+                "merge_start": "[6/6] Merging novel",
+                "merge_done": "[6/6] Merge done",
+                "merge_existing_start": "[Merge] Using existing chapters",
+                "merge_existing_done": "[Merge] Wrote merged file",
+                "mode_regenerate": "force regenerate",
+                "mode_use_input": "using input file",
+                "mode_reuse": "reusing existing file",
+                "mode_generate": "will generate",
+            },
+        }
+        language_messages = messages.get(self.language, messages["en"])
+        return language_messages.get(key, key)

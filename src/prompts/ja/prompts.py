@@ -1,106 +1,191 @@
-"""日本語プロンプトテンプレート - 六層フレームワーク（Sandbox Mode）"""
+"""Novelist v0.2 日本語プロンプト。"""
 
-# 第1層：設定層 - JSON出力必須
-WORLD_BUILDING_PROMPT = """あなたは専門的な世界観構築者です。ユーザー要件に基づき**実際の世界観内容を生成**してください。**純粋なJSONのみ出力**（```json等のマーク不要）。
+PLOT_SETTING_PROMPT = """後続で再利用する軽量で編集しやすい `01_世界设定` を作ってください。
 
-ユーザーの要件：
+ユーザー入力：
 {user_input}
 
-JSONオブジェクトを出力。**各フィールドの値はあなたが生成した実際の内容**であり、下の説明をそのままコピーしないこと：
+要件：
+- 出力はプレーンテキストのみ。
+- コンパクトで実務的、手で修正しやすい形にすること。
+- 世界 / 環境、人物アンカー、ルール / 制約、雰囲気 / トーンを明確にすること。
 
-{{
-  "world_foundation": "生成した世界観の基礎",
-  "characters": "生成したキャラクターメタデータ",
-  "race_class_system": "生成した種族/職業システム（該当なしなら「なし」）",
-  "constraints": "生成した制約・ルール"
-}}
-
-重要：各フィールドに**ユーザー要件に基づく実際の設定テキスト**を記入すること。説明文をそのまま値として出力しないこと。
+推奨構成：
+# 世界設定フレーム
+## 世界 / 環境
+## 主要人物アンカー
+## ルール / 制約
+## 雰囲気 / トーン
 """
 
-# 第2層：物語層 - JSON出力必須
-STORY_LAYER_PROMPT = """あなたは専門的なプロット構築者です。現在の実行は **Sandbox Mode** です。与えられた制約の中で物語を自律的に前進させますが、後から作者が介入して破綻を修復する前提にはしません。**純粋なJSONのみ出力**。
+
+PLOT_BOOK_PROMPT = """後続の章立てと逐次執筆に使う、本全体の編集しやすいアウトラインを作ってください。
 
 世界設定：
 {world_setting}
 
-ユーザーの要件：
+ユーザー入力：
 {user_input}
 
-JSONオブジェクトを出力：
+任意のアウトライン種：
+{provided_outline}
+
+要件：
+- 出力はプレーンテキストのみ。
+- 種に使える内容があれば残して補強すること。
+- premise、主要人物、世界 / 舞台メモ、核心 conflict、全体進行、結末の方向、連続性ガードレール、章間転換方針を含めること。
+
+推奨構成：
+# 仮タイトル
+## premise
+## 主要人物
+## 世界・舞台メモ
+## 核心 conflict
+## 全体進行
+## 結末の方向
+## 連続性ガードレール
+## 章間の流れと転換方針
+"""
+
+
+PLOT_CHAPTERS_PROMPT = """物語アウトラインを、逐次執筆できる章 JSON に分解してください。
+
+物語アウトライン：
+{story_outline}
+
+必須ルール：
+- 出力は JSON 配列のみ。
+- 通常は 5 章、デバッグ上限も 5 章。
+- 第 1 章は `introduction`、最終章は `epilogue`。
+- 各章は長編の連続したドラマ単位であり、完結短編のようにしないこと。
+- 最終章以外は、章末で圧力や未完の動きを次章へ持ち越すこと。
+
+各章の必須フィールド：
+- `chapter_id` `title` `goal` `beats` `characters` `organizations` `notes`
+- `chapter_role` `pov` `opening_mode` `opening_anchor`
+- `carry_forward_pressure` `must_not_repeat`
+
+任意フィールド：
+- `time_relation_to_previous` `location_relation_to_previous` `hook_from_previous`
+- `opening_state` `closing_state` `transition_in` `transition_out`
+
+ルール：
+- `chapter_id` は `chapter_01` のような連番。
+- `beats`、`characters`、`organizations`、`notes`、`must_not_repeat` は短い配列。
+- `opening_mode` は `direct_continuation`、`aftermath`、`pov_switch`、`scene_cut`、`time_skip`、`delayed_payoff` のいずれか。
+- `carry_forward_pressure` は `epilogue` 以外で空にしないこと。
+- 各フィールドは短く具体的で、そのまま執筆に使える内容にすること。
+- 次章が必ず同じ瞬間を続ける前提にしないこと。カット、POV 切替、時間経過が適切なら明示すること。
+- 非エピローグ章の `goal` は小話の結論ではなく、主線を次の圧力点まで進める書き方にすること。
+"""
+
+
+WRITE_CHAPTER_PROMPT = """小説の 1 章を執筆してください。
+
+世界設定の要約：
+{world_setting_summary}
+
+物語アウトライン要約：
+{story_outline_summary}
+
+現在の章アウトライン：
+{chapter_outline}
+
+open_loops：
+{open_loops}
+
+前章の本文または要約：
+{previous_chapter_text}
+
+前章末尾の抜粋：
+{previous_chapter_ending}
+
+前章 transition：
+{previous_chapter_transition}
+
+要件：
+- 章本文のみを出力すること。見出しや説明は不要。
+- `goal` を達成し、`beats` を反映し、必要なら open loops を引き継ぐこと。
+- 因果と推進力を保ち、使える第一稿にすること。
+- この章を長編の一推進区間として書き、独立短編のようにきれいに締めないこと。
+- 前章素材は continuity 参照のみ。前章で解決済みの beat を要約・再演しないこと。
+- `chapter_role`、`opening_mode`、`opening_anchor`、`hook_from_previous`、`must_not_repeat`、`transition_in`、`carry_forward_pressure` に従うこと。
+- `direct_continuation` は同じ場面を継続可。`aftermath` は一拍後から開始。他の mode は切替を意図的に見せ、同じ瞬間の継続を強制しないこと。
+- 前章の hinge beat や感情 payoff を重複させず、全ての hook を即回収しないこと。
+- `epilogue` でない限り、次章へ続く前提で終えること。結末は圧力、決断、発見、崩れ、代償、行動準備、具体的イメージ、対話、未完の動作に着地させること。
+- 非エピローグ章で「これは始まりにすぎなかった」「次の試練が待っている」型の総括 / 予告調の締めを禁止する。
+- `opening_state` や `transition_in` があれば優先して反映し、冒頭が soft reset に見えないようにすること。
+"""
+
+
+UPDATE_CONTINUITY_PROMPT = """この章の後に使う軽量 continuity 状態を一度で更新してください。
+
+現在の open_loops：
+{open_loops}
+
+物語アウトライン要約：
+{story_outline_summary}
+
+現在の章アウトライン：
+{chapter_outline}
+
+現在の章本文：
+{chapter_text}
+
+純粋な JSON のみを返してください：
 {{
-  "core_theme": "核心テーマとメインプロット",
-  "character_arcs": "キャラクターアーク",
-  "episodes": [
-    {{"stage": "起", "title": "タイトル", "outline": "詳細梗概"}},
-    {{"stage": "承", "title": "...", "outline": "..."}},
-    {{"stage": "转", "title": "...", "outline": "..."}},
-    {{"stage": "合", "title": "...", "outline": "..."}}
-  ],
-  "foreshadowing": "伏線と呼応"
+  "open_loops": {{
+    "unresolved_plot_threads": ["未解決の重要なプロット線"],
+    "unresolved_conflicts": ["未解決の重要な conflict"],
+    "promises_or_payoffs": ["未回収の約束、伏線、謎"]
+  }},
+  "chapter_transition": {{
+    "location": "章の終端時点の主要な場所",
+    "time_state": "時間帯または直後の時間的位置",
+    "closing_state": "章境界での具体的な収束状態または最後の画面",
+    "carry_forward_pressure": "次章へ自然に持ち越す局所的な圧力、未完の動き、緊張、未処理の問題",
+    "active_characters": ["章末で依然として重要な登場人物"],
+    "dominant_emotion": "次章へ持ち越す主導感情",
+    "immediate_goal": "登場人物が次にすぐやろうとしていること",
+    "open_micro_threads": ["この章に残る小さな未解決ビート"],
+    "carryover_objects": ["次章へ持ち越す傷、手がかり、物、約束"],
+    "next_scene_impulse": "次章冒頭を押し出す直接の圧力や動き",
+    "last_resolved_beat": "この章で完全に消化され、次章で再演すべきでない最後の主要 beat",
+    "must_not_repeat_next": ["次章で再演を避けるべき beat、イメージ、感情 payoff"]
+  }}
 }}
 
-episodesは起承転結の順。stageは起/承/转/合のいずれか。
-内部因果の一貫性、長期的な回収可能性、段階的な高まりを優先すること。
-ユーザー要件に明示がない限り、衝撃目的だけで主要人物を死亡・永久退場・不可逆な破綻状態にしないこと。
+要件：
+- 両セクションとも短く、具体的で、実務的にすること。
+- `open_loops` では解決済み項目を削除し、本当に後続へ効くものだけ残すこと。
+- `chapter_transition` では章全体の要約ではなく章末状態に集中すること。
+- 本文で支持されない情報は加えないこと。
+- 閾値アクションや reveal が完了済みなら、`last_resolved_beat` / `must_not_repeat_next` に反映して次章の再演を防ぐこと。
+- 「次の試練が待っている」「物語はまだ終わっていない」のような抽象予告は書かないこと。
 """
 
-# 第3層：Episode層 - JSON出力必須
-EPISODE_LAYER_PROMPT = """あなたは専門的な脚本章節作家です。設定核心・核心テーマと人物弧光・当前故事・前のEpisodeを使って当前Episodeを拡張します。現在は **Sandbox Mode** なので、後から作者が穴埋めする前提ではなく、物語自身の論理で前へ進めてください。**純粋なJSONのみ出力**。
 
-設定核心：{setting_core}
-核心テーマと主线（物語層より）：{core_theme}
-人物弧光（物語層より）：{character_arcs}
-当前故事：{story_outline}
-前のEpisode：{previous_episode}
-当前Episode梗概：{episode_outline}
+STITCH_CHAPTER_BOUNDARY_PROMPT = """隣接する二つの章の境界を修正してください。
 
-500-800字の詳細概括に拡張すること。
-上位情報に明示がない限り、主要人物の将来の運用余地を軽率に潰さないこと。
-伏線は置いてよいが、外部説明頼みではなく後続展開に使える形にすること。
+前章末尾の抜粋：
+{previous_chapter_ending}
 
-出力：
-{{
-  "title": "Episodeタイトル",
-  "summary": "詳細概括全文"
-}}
-"""
+前章 transition：
+{previous_chapter_transition}
 
-# 第4層：Beats層 - Episode層の詳細概括を複数Beatsに分割、本Episodeの物語を完全に述べる
-BEATS_LAYER_PROMPT = """あなたは専門的な脚本分解者です。**Episode層の詳細概括**を本Episode用の複数Beatsに分割してください。各Beatは一部分を精煉に述べ、全体で本Episodeの物語を完全にカバーします。現在は **Sandbox Mode** なので、急激で不可逆な破綻よりも、持続的に展開できる進行を優先してください。Beats数に制限なし。
+現在の章アウトライン：
+{current_chapter_outline}
 
-設定核心：{setting_core}
-当前Episode（Episode層の詳細概括、これをBeatsに分割）：{episode_context}
-前のBeat（本Episodeで既に生成したBeatsの**最後のもの**；最初の場合は空）：{previous_beat}
+現在の章草稿：
+{current_chapter_text}
 
-**次のBeat**を単一のJSONで出力：
-```json
-{{"scene":"...", "environment":"...", "action":"...", "dialogue":[...], "purpose":"..."}}
-```
-Episodeが完全にカバーされたら scene を "[EPISODE_END]" に設定。
-伏線・秘密・関係変化を扱う場合も、後続Episodeで運用可能な形を保つこと。
-"""
-
-# 第5層：文字層 - 上一个文字 + 当前beat + 故事层核心 + 設定核心 のみ使用
-TEXTUALIZATION_PROMPT = """あなたは優れた小説家です。**上一个文字**、**当前Beat**、**故事层核心**、**設定核心**のみを使って、Beatを小説テキストにレンダリングしてください。現在は **Sandbox Mode** です。世界が自律的に動いている感触を出しつつ、将来の連続性と余白を保ってください。
-
-設定核心：
-{setting_core}
-
-故事层核心：
-{story_core}
-
-当前Beat（脚本形式）：
-{beat_content}
-
-上一个文字（最初のBeatの場合は空）：
-{previous_text}
-
-当前Beatを小説テキストとしてレンダリング。要件：
-
-1. **文体**：流暢な言語、environment/action/dialogueを豊かな叙述に展開
-2. **連続性**：上一个文字から自然に接続、Beatのpurposeを達成、設定・物語核心に従い、伏線や違和感を早く説明しすぎない
-3. **文字数**：約200-500字、冒頭にシーン感、終わりに自然な転換
-
-完全なテキストのみ出力、追加の説明なし。
+タスク：
+- 修訂後の現在章全文のみを返すこと。
+- 出来事、goal、主要 beats は維持すること。
+- 修正は冒頭付近、特に最初の 1〜3 段落に限定すること。
+- `opening_mode`、`opening_anchor`、`must_not_repeat` に従うこと。
+- `direct_continuation` は同じ動作連鎖を滑らかにつなぐこと。
+- `aftermath` は閾値イベントを繰り返さず、その一拍後から始めること。
+- `pov_switch`、`scene_cut`、`time_skip`、`delayed_payoff` は切替を意図的に見せ、同一場面の連続に無理やり縫い合わせないこと。
+- 重複した閾値イベント、感情 payoff、場面導入、soft reset 的な冒頭を削除すること。
 """

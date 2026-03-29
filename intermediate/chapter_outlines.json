@@ -1,0 +1,185 @@
+[
+  {
+    "chapter_id": "chapter_01",
+    "title": "穿越奈特泗",
+    "goal": "男主角穿越到奈特泗，发现自己在一个副本中，开始适应新环境并了解副本规则。",
+    "beats": [
+      "男主角穿越",
+      "发现自己在副本中",
+      "开始适应新环境"
+    ],
+    "characters": [
+      "男主"
+    ],
+    "organizations": [
+      "无"
+    ],
+    "notes": [
+      "描绘奈特泗的环境和副本的神秘感"
+    ],
+    "chapter_role": "introduction",
+    "pov": "男主",
+    "opening_mode": "direct_continuation",
+    "time_relation_to_previous": "",
+    "location_relation_to_previous": "",
+    "hook_from_previous": "",
+    "opening_anchor": "穿越后的第一刻",
+    "must_not_repeat": [
+      "开始适应新环境"
+    ],
+    "carry_forward_pressure": "男主角需要适应新环境并了解副本规则",
+    "opening_state": "",
+    "closing_state": "",
+    "transition_in": "",
+    "transition_out": ""
+  },
+  {
+    "chapter_id": "chapter_02",
+    "title": "初试剑锋",
+    "goal": "男主遇到第一个怪物，用智慧和力量解决了问题，感到自己的力量提升。",
+    "beats": [
+      "遇见第一个怪物",
+      "用智慧和力量解决问题",
+      "感受到自我力量的提升"
+    ],
+    "characters": [
+      "男主"
+    ],
+    "organizations": [
+      "无"
+    ],
+    "notes": [
+      "展示男主的战斗力和解谜能力"
+    ],
+    "chapter_role": "rising_action",
+    "pov": "男主",
+    "opening_mode": "direct_continuation",
+    "time_relation_to_previous": "",
+    "location_relation_to_previous": "",
+    "hook_from_previous": "",
+    "opening_anchor": "男主正在适应新环境",
+    "must_not_repeat": [
+      "穿越"
+    ],
+    "carry_forward_pressure": "男主角需要继续了解副本规则并应对未知的挑战",
+    "opening_state": "",
+    "closing_state": "",
+    "transition_in": "",
+    "transition_out": ""
+  },
+  {
+    "chapter_id": "chapter_03",
+    "title": "邂逅伙伴",
+    "goal": "男主遇到友人，得到了指导和帮助，对副本有了更深入的理解。",
+    "beats": [
+      "遇见友人",
+      "得到指导和帮助",
+      "对副本有了更深入的理解"
+    ],
+    "characters": [
+      "男主",
+      "友人"
+    ],
+    "organizations": [
+      "无"
+    ],
+    "notes": [
+      "展示友情的力量"
+    ],
+    "chapter_role": "rising_action",
+    "pov": "男主",
+    "opening_mode": "direct_continuation",
+    "time_relation_to_previous": "",
+    "location_relation_to_previous": "",
+    "hook_from_previous": "",
+    "opening_anchor": "男主正在探索副本",
+    "must_not_repeat": [
+      "穿越",
+      "初试剑锋"
+    ],
+    "carry_forward_pressure": "男主角需要继续深入副本并解决更多难题",
+    "opening_state": "",
+    "closing_state": "",
+    "transition_in": "",
+    "transition_out": ""
+  },
+  {
+    "chapter_id": "chapter_04",
+    "title": "共同挑战",
+    "goal": "男主遇到女主，两人成为伙伴，共同挑战副本。",
+    "beats": [
+      "遇见女主",
+      "两人成为伙伴",
+      "共同挑战副本"
+    ],
+    "characters": [
+      "男主",
+      "女主"
+    ],
+    "organizations": [
+      "无"
+    ],
+    "notes": [
+      "描绘男女主角间的友情和爱情"
+    ],
+    "chapter_role": "rising_action",
+    "pov": "男主",
+    "opening_mode": "direct_continuation",
+    "time_relation_to_previous": "",
+    "location_relation_to_previous": "",
+    "hook_from_previous": "",
+    "opening_anchor": "男主正在和友人一同挑战副本",
+    "must_not_repeat": [
+      "穿越",
+      "初试剑锋",
+      "邂逅伙伴"
+    ],
+    "carry_forward_pressure": "男主角需要和女主一起挑战副本，找出回家的方法",
+    "opening_state": "",
+    "closing_state": "",
+    "transition_in": "",
+    "transition_out": ""
+  },
+  {
+    "chapter_id": "chapter_05",
+    "title": "副本的终点",
+    "goal": "男主成功打败敌人，完成副本，找到了回家的方法，同时也帮助女主和友人解决了问题。",
+    "beats": [
+      "打败敌人",
+      "完成副本",
+      "找到回家的方法",
+      "帮助女主和友人解决问题"
+    ],
+    "characters": [
+      "男主",
+      "女主",
+      "友人",
+      "敌人"
+    ],
+    "organizations": [
+      "无"
+    ],
+    "notes": [
+      "展示男主的成长，描绘友情和爱情的深化",
+      "Use this chapter as the epilogue."
+    ],
+    "chapter_role": "epilogue",
+    "pov": "男主",
+    "opening_mode": "direct_continuation",
+    "time_relation_to_previous": "",
+    "location_relation_to_previous": "",
+    "hook_from_previous": "",
+    "opening_anchor": "男主和女主正在挑战副本",
+    "must_not_repeat": [
+      "穿越",
+      "初试剑锋",
+      "邂逅伙伴",
+      "共同挑战"
+    ],
+    "carry_forward_pressure": "",
+    "opening_state": "",
+    "closing_state": "",
+    "transition_in": "",
+    "transition_out": ""
+  }
+]

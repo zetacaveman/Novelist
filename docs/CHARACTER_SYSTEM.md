@@ -1,5 +1,10 @@
 # Character Knowledge Workflow
 
+> Archived note: the Python implementation that used to live under
+> `src/characters/` has been removed from the Novelist v0.2 runtime and is
+> intended to move into a separate project. This file is kept only as design
+> record.
+
 This document describes the current character-knowledge workflow, the intended
 system boundaries, and the near-term TODO list for the Novelist project.
 
